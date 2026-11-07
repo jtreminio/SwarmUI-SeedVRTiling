@@ -82,7 +82,7 @@ public sealed class SeedVRTilingExtension : Extension
         MegaDimensionsFallback = T2IParamTypes.Register<string>(new("Fallback on mega-dimensions",
             "Choose the output format when an image exceeds WebP's 16,383-pixel side limit.\n"
             + "PNG preserves detail and transparency. JPG produces smaller files with compression loss and no transparency.\n"
-            + "Images exceeding JPG's 65,535-pixel side limit always use PNG.",
+            + "Images exceeding JPG's 65,500-pixel side limit always use PNG.",
             OutputFormatGuard.DefaultFallback, GetValues: _ => ["PNG", "JPG"],
             Clean: (_, value) => string.Equals(value, "JPG", StringComparison.OrdinalIgnoreCase) ? "JPG" : OutputFormatGuard.DefaultFallback,
             Group: group, FeatureFlag: "comfyui",

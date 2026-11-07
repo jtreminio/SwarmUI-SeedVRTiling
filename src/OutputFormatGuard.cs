@@ -1,5 +1,5 @@
+using ImageMagick;
 using Newtonsoft.Json;
-using SixLabors.ImageSharp;
 using SwarmUI.Media;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
@@ -30,7 +30,7 @@ internal static class OutputFormatGuard
     }
 
     /// <summary>Maximum side length accepted by JPEG.</summary>
-    internal const int JpgMaxDimension = 65535;
+    internal const int JpgMaxDimension = 65500;
 
     /// <summary>Lossless fallback without WebP's or JPEG's side-length limit.</summary>
     internal const string DefaultFallback = "PNG";
@@ -66,12 +66,8 @@ internal static class OutputFormatGuard
             return;
         }
         // Read dimensions without decoding the full image.
-        ImageInfo info = SixLabors.ImageSharp.Image.Identify(output.File.RawData);
-        string format = SelectFormat(context.Format, context.Fallback, info.Width, info.Height);
-        if (output.File is ImageFile image)
-        {
-            LargeWebpEncoding.Prepare(image, format, info.Width, info.Height);
-        }
+        MagickImageInfo info = new(output.File.RawData);
+        string format = SelectFormat(context.Format, context.Fallback, (int)info.Width, (int)info.Height);
         // ApplyMetadata receives the per-output clone, but SaveImage receives the
         // original request. Set both so encoded bytes and the filename agree.
         output.UserInput.Set(T2IParamTypes.ImageFormat, format);

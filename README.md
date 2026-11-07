@@ -52,7 +52,7 @@ The Simple runs used noise images; the Multiband run used a constant-color image
 
 ## Saving very large images
 
-WebP allows at most **16,383 pixels on either side**. Larger outputs automatically use your selected PNG or JPG fallback. Images exceeding JPG’s **65,535-pixel side limit** use PNG. Images within WebP’s size limit keep your selected WebP format.
+WebP allows at most **16,383 pixels on either side**. Larger outputs automatically use your selected PNG or JPG fallback. Images exceeding SwarmUI’s JPG encoder limit of **65,500 pixels on either side** use PNG. Images within WebP’s size limit keep your selected WebP format.
 
 ## Maintenance
 

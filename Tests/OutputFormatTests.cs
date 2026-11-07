@@ -1,4 +1,4 @@
-using SixLabors.ImageSharp.PixelFormats;
+using ImageMagick;
 using System.Runtime.CompilerServices;
 using SwarmUI.Accounts;
 using SwarmUI.Media;
@@ -22,8 +22,8 @@ public class OutputFormatTests
 
     private static ImageFile Image(int width, int height)
     {
-        using SixLabors.ImageSharp.Image<Rgba32> image = new(width, height);
-        return new SwarmUI.Utils.Image(ImageFile.ISImgToPngBytes(image), MediaType.ImagePng);
+        using MagickImage image = new(MagickColors.White, (uint)width, (uint)height);
+        return new SwarmUI.Utils.Image(image);
     }
 
     [Theory]
@@ -31,11 +31,11 @@ public class OutputFormatTests
     [InlineData("WEBP", "JPG", 13312, 19456, "JPG")]
     [InlineData("WEBP", "Off", 16384, 2, "PNG")]
     [InlineData("WEBP", "invalid", 16384, 2, "PNG")]
-    [InlineData("WEBP", "JPG", 65536, 2, "PNG")]
-    [InlineData("JPG", "JPG", 65535, 2, "JPG")]
-    [InlineData("JPG", "JPG", 65536, 2, "PNG")]
-    [InlineData("JPG_90", "PNG", 2, 65536, "PNG")]
-    [InlineData("JPEG", "PNG", 2, 65536, "PNG")]
+    [InlineData("WEBP", "JPG", 65501, 2, "PNG")]
+    [InlineData("JPG", "JPG", 65500, 2, "JPG")]
+    [InlineData("JPG", "JPG", 65501, 2, "PNG")]
+    [InlineData("JPG90", "PNG", 2, 65501, "PNG")]
+    [InlineData("JPEG", "PNG", 2, 65501, "PNG")]
     [InlineData("WEBP_LOSSLESS", "PNG", 13312, 19456, "PNG")]
     [InlineData("WEBP_90", "PNG", 64, 16384, "PNG")]
     [InlineData("WEBP_90", "PNG", 100, 100, "WEBP_90")]
@@ -72,16 +72,22 @@ public class OutputFormatTests
     }
 
     [Theory]
-    [InlineData("WEBP", 16384)]
-    [InlineData("JPG", 65536)]
-    public void ActualOversizedOutputFallsBackWithoutKnownWorkflowDimensions(string format, int width)
+    [InlineData("WEBP", 16383, "WEBP", "webp")]
+    [InlineData("WEBP", 16384, "PNG", "png")]
+    [InlineData("JPG", 65500, "JPG", "jpg")]
+    [InlineData("JPG", 65501, "PNG", "png")]
+    public void ActualOutputEncodesAtFormatBoundary(string format, int width, string expectedFormat, string extension)
     {
         T2IParamInput input = Input(format: format);
         OutputFormatGuard.Prepare(input);
         T2IParamInput output = input.Clone();
-        OutputFormatGuard.HandleOutput(new(Image(width, 2), output, () => { }));
-        Assert.Equal("PNG", output.Get(T2IParamTypes.ImageFormat));
-        Assert.Equal("PNG", input.Get(T2IParamTypes.ImageFormat));
+        ImageFile source = Image(width, 2);
+        OutputFormatGuard.HandleOutput(new(source, output, () => { }));
+        Assert.Equal(expectedFormat, output.Get(T2IParamTypes.ImageFormat));
+        Assert.Equal(expectedFormat, input.Get(T2IParamTypes.ImageFormat));
+        ImageFile converted = source.ConvertTo(output.Get(T2IParamTypes.ImageFormat));
+        Assert.Equal(extension, converted.Type.Extension);
+        Assert.Equal((width, 2), converted.GetResolution());
     }
 
     [Fact]
