@@ -1,8 +1,10 @@
 using SeedVRTiling.Generated;
 using ComfyTyped.Core;
 using ComfyTyped.Generated;
+using ImageMagick;
 using Newtonsoft.Json.Linq;
 using SwarmUI.Builtin_ComfyUIBackend;
+using SwarmUI.Media;
 using SwarmUI.Text2Image;
 using SwarmUI.Utils;
 using Xunit;
@@ -20,10 +22,15 @@ public class WorkflowTests
         ComfyUIBackendExtension.GroupSeedVR = new("SeedVR", Toggles: true);
         ComfyUIBackendExtension.SeedVRModel = T2IParamTypes.Register<T2IModel>(new("SeedVR Model", "", "None"));
         ComfyUIBackendExtension.SeedVRSplitLatent = T2IParamTypes.Register<bool>(new("SeedVR Split Latent", "", "false"));
+        ComfyUIBackendExtension.SeedVROnly = T2IParamTypes.Register<bool>(new("SeedVR Only", "", "false"));
+        T2IParamTypes.Model = T2IParamTypes.Register<T2IModel>(new("Model", "", "None"));
+        T2IParamTypes.InitImage = T2IParamTypes.Register<Image>(new("Init Image", "", ""));
+        T2IParamTypes.BitDepth = T2IParamTypes.Register<string>(new("Bit Depth", "", "8bit"));
         T2IParamTypes.JustLoadModel = T2IParamTypes.Register<bool>(new("Just Load Model", "", "false"));
         T2IParamTypes.BatchSize = T2IParamTypes.Register<int>(new("Batch Size", "", "1", Min: 1, Max: 100, Step: 1));
         T2IParamTypes.ImageFormat = T2IParamTypes.Register<string>(new("Image Format", "", "PNG"));
         SeedVRTilingExtension.RegisterParameters();
+        _ = WorkflowGenerator.Steps;
     }
 
     internal static void EnsureInitialized() { }
@@ -223,6 +230,130 @@ public class WorkflowTests
             step.Action(generator);
         }
         Assert.Equal(12, generator.Workflow.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SeedVrOnlyShortcutHonorsTilingBeforeSkippingRemainingSteps(bool enabled)
+    {
+        List<WorkflowGenerator.WorkflowGenStep> originalSteps = WorkflowGenerator.Steps;
+        try
+        {
+            WorkflowGenerator generator = Generator();
+            generator.UserInput.Set(ComfyUIBackendExtension.SeedVROnly, true);
+            generator.UserInput.Set(SeedVRTilingExtension.Enabled, enabled);
+            generator.UserInput.Set(SeedVRTilingExtension.TileSize, 1024);
+            generator.UserInput.Set(SeedVRTilingExtension.TileOverlap, 32);
+            // Run SeedVR loads the image, restores, saves, and exits before priority 39.9.
+            WGNodeData image = generator.CurrentMedia;
+            generator.CurrentMedia = null;
+            WorkflowGenerator.Steps =
+            [
+                new(g => TileWorkflow.RunShortcut(g, native =>
+                {
+                    NativeGraph(native);
+                    native.CurrentMedia = image.WithPath(new JArray("9", 0));
+                    native.SkipFurtherSteps = true;
+                }), -16),
+                new(_ => Assert.Fail("The shortcut must exit before ordinary tiling hooks."), 39.9)
+            ];
+            generator.Generate();
+
+            if (enabled)
+            {
+                JProperty split = FindNode(generator, SwarmSeedVRTileSplitNode.ClassType);
+                JProperty merge = FindNode(generator, SwarmSeedVRTileMergeNode.ClassType);
+                Assert.Equal(1024, (int)split.Value["inputs"]["tile_size"]);
+                Assert.Equal(32, (int)split.Value["inputs"]["tile_overlap"]);
+                Assert.Equal(new JArray(split.Name, 0), generator.Workflow["2"]["inputs"]["resized_images"]);
+                Assert.Equal(new JArray(merge.Name, 0), generator.Workflow["9"]["inputs"]["images"]);
+                Assert.Equal(new JArray("9", 0), generator.Workflow["10"]["inputs"]["images"]);
+                Assert.True(generator.UserInput.ExtraMeta.ContainsKey(OutputFormatGuard.ContextKey));
+            }
+            else
+            {
+                Assert.Equal(10, generator.Workflow.Count);
+                Assert.False(generator.UserInput.ExtraMeta.ContainsKey(OutputFormatGuard.ContextKey));
+            }
+        }
+        finally
+        {
+            WorkflowGenerator.Steps = originalSteps;
+        }
+    }
+
+    [Fact]
+    public void ShortcutHookInstallsOnceAndRestoresNativeDelegateOnShutdown()
+    {
+        WorkflowGenerator.WorkflowGenStep original = WorkflowGenerator.Steps.Single(step => step.Priority == -16);
+        SeedVRTilingExtension extension = new();
+        try
+        {
+            extension.OnPreLaunch();
+            WorkflowGenerator.WorkflowGenStep wrapped = WorkflowGenerator.Steps.Single(step => step.Priority == -16);
+            Assert.NotSame(original, wrapped);
+            extension.OnPreLaunch();
+            Assert.Same(wrapped, WorkflowGenerator.Steps.Single(step => step.Priority == -16));
+            WorkflowGenerator generator = Generator();
+            wrapped.Action(generator);
+            Assert.Empty(generator.Workflow);
+            Assert.False(generator.SkipFurtherSteps);
+            extension.OnShutdown();
+            Assert.Same(original, WorkflowGenerator.Steps.Single(step => step.Priority == -16));
+        }
+        finally
+        {
+            extension.OnShutdown();
+        }
+    }
+
+    [Theory]
+    [InlineData(MagickFormat.WebP, 1, true)]
+    [InlineData(MagickFormat.WebP, 2, true)]
+    [InlineData(MagickFormat.WebP, 1, false)]
+    [InlineData(MagickFormat.Gif, 1, true)]
+    [InlineData(MagickFormat.Gif, 2, true)]
+    public void ShortcutRespectsCoreFrameClassification(MagickFormat format, int frameCount, bool enabled)
+    {
+        using MagickImageCollection frames = new();
+        for (int i = 0; i < frameCount; i++)
+        {
+            frames.Add(new MagickImage(i == 0 ? MagickColors.Red : MagickColors.Blue, 32, 48)
+            {
+                AnimationDelay = 10
+            });
+        }
+        Image input = new(frames.ToByteArray(format), format == MagickFormat.WebP ? MediaType.ImageWebp : MediaType.ImageGif);
+        WorkflowGenerator generator = Generator();
+        generator.UserInput.Set(SeedVRTilingExtension.Enabled, enabled);
+        generator.UserInput.Set(ComfyUIBackendExtension.SeedVROnly, true);
+        generator.UserInput.Set(T2IParamTypes.InitImage, input);
+        generator.Features.UnionWith(["comfy_loadimage_b64", "comfy_saveimage_ws"]);
+        generator.CurrentMedia = generator.LoadImage(input, "${initimage}", false, "15", width: 32, height: 48);
+        Assert.Equal(WGNodeData.DT_VIDEO, generator.CurrentMedia.DataType);
+        WGNodeData loaded = generator.CurrentMedia;
+        TileWorkflow.RunShortcut(generator, g =>
+        {
+            using MagickImageCollection decoded = input.ToMagickFrames;
+            NativeGraph(g);
+            g.CurrentMedia = loaded.WithPath(new JArray("9", 0), decoded.Count == 1 ? WGNodeData.DT_IMAGE : WGNodeData.DT_VIDEO);
+            g.SkipFurtherSteps = true;
+        });
+        if (frameCount == 1 && enabled)
+        {
+            Assert.NotNull(FindNode(generator, SwarmSeedVRTileSplitNode.ClassType));
+            Assert.NotNull(FindNode(generator, SwarmSeedVRTileMergeNode.ClassType));
+            string save = generator.CurrentMedia.SaveOutput(null, null, "final_save");
+            Assert.Equal("SwarmSaveImageWS", (string)generator.Workflow[save]["class_type"]);
+        }
+        else
+        {
+            Assert.DoesNotContain(generator.Workflow.Properties(), node => node.Value["class_type"]?.Value<string>() == SwarmSeedVRTileSplitNode.ClassType);
+        }
+        Assert.Equal(frameCount == 1 ? WGNodeData.DT_IMAGE : WGNodeData.DT_VIDEO, generator.CurrentMedia.DataType);
+        Assert.Equal(WGNodeData.DT_VIDEO, loaded.DataType);
+        Assert.Equal(MediaMetaType.Animation, input.Type.MetaType);
     }
 
     [Fact]

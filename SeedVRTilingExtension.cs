@@ -3,6 +3,7 @@ using System.IO;
 using SwarmUI.Builtin_ComfyUIBackend;
 using SwarmUI.Core;
 using SwarmUI.Text2Image;
+using SwarmUI.Utils;
 
 namespace SeedVRTiling;
 
@@ -33,6 +34,12 @@ public sealed class SeedVRTilingExtension : Extension
     /// <summary>Output format used when the requested format cannot encode the image.</summary>
     public static T2IRegisteredParam<string> MegaDimensionsFallback;
 
+    /// <summary>The native delegate used by the standalone Run SeedVR shortcut.</summary>
+    private WorkflowGenerator.WorkflowGenStep nativeSeedVRStep;
+
+    /// <summary>The installed shortcut delegate, retained for idempotent registration and cleanup.</summary>
+    private WorkflowGenerator.WorkflowGenStep tiledSeedVRStep;
+
     public override void OnInit()
     {
         ScriptFiles.Add("Assets/seedvr-tiling.js");
@@ -45,6 +52,26 @@ public sealed class SeedVRTilingExtension : Extension
         WorkflowGenerator.AddStep(TileWorkflow.BeforeSeedVR, TileWorkflow.BeforeSeedVRPriority);
         WorkflowGenerator.AddStep(TileWorkflow.AfterSeedVR, TileWorkflow.AfterSeedVRPriority);
         T2IEngine.PostGenerateEvent += OutputFormatGuard.HandleOutput;
+    }
+
+    public override void OnPreLaunch()
+    {
+        if (tiledSeedVRStep is not null)
+        {
+            return;
+        }
+        // Run SeedVR builds the entire graph and exits before the ordinary tiling hooks.
+        int index = WorkflowGenerator.Steps.FindIndex(step => step.Priority == -16
+            && step.Action.Method.Module == typeof(WorkflowGeneratorSteps).Module);
+        if (index < 0)
+        {
+            Logs.Warning("SeedVR Tiling: standalone Run SeedVR step not found. Only normal generation will use tiling.");
+            return;
+        }
+        WorkflowGenerator.WorkflowGenStep original = WorkflowGenerator.Steps[index];
+        nativeSeedVRStep = original;
+        tiledSeedVRStep = original with { Action = generator => TileWorkflow.RunShortcut(generator, original.Action) };
+        WorkflowGenerator.Steps[index] = tiledSeedVRStep;
     }
 
     internal static void RegisterParameters()
@@ -92,6 +119,13 @@ public sealed class SeedVRTilingExtension : Extension
     public override void OnShutdown()
     {
         T2IEngine.PostGenerateEvent -= OutputFormatGuard.HandleOutput;
+        int index = WorkflowGenerator.Steps.FindIndex(step => ReferenceEquals(step, tiledSeedVRStep));
+        if (index >= 0)
+        {
+            WorkflowGenerator.Steps[index] = nativeSeedVRStep;
+        }
+        tiledSeedVRStep = null;
+        nativeSeedVRStep = null;
     }
 
 }

@@ -8,7 +8,7 @@ Restore large images with SeedVR using smaller, overlapping tiles. This reduces 
 - **You want to restore larger images:** adjust tile size to fit your GPU while keeping the full output resolution.
 - **Your images already fit comfortably:** processing the whole image gives SeedVR more context and avoids possible tile seams. Tiling can take longer and change fine detail.
 
-This extension works with **single still images** in ordinary Swarm-generated workflows. Videos and image batches use SwarmUI’s normal processing. Custom Comfy workflows and SwarmUI's standalone **Run SeedVR** shortcut bypass the tiling hooks. Joining tiles, final color correction, and saving still need memory for the full image; tiling does not remove every memory limit.
+This extension works with **single still images** in ordinary Swarm-generated workflows and SwarmUI's standalone **Run SeedVR** shortcut. Videos and image batches use SwarmUI’s normal processing. Custom Comfy workflows bypass the tiling hooks. Joining tiles, final color correction, and saving still need memory for the full image; tiling does not remove every memory limit.
 
 ## Installation
 
@@ -75,7 +75,7 @@ The runner checks C# workflows and image encoding in `Tests/`, and Python nodes 
 
 ComfyUI scans immediate subdirectories of `comfy_node/` as node packages. Keep tests inside `SwarmSeedVRTilingNodes/` and tool caches outside `comfy_node/` to avoid failed imports.
 
-These checks do not run SeedVR model inference. After recompiling and restarting SwarmUI, verify that tiling controls appear inside **SeedVR**, leaving the tiling checkbox off preserves ordinary SeedVR behavior, and checking it restores a still image.
+These checks do not run SeedVR model inference. After recompiling and restarting SwarmUI, verify that tiling controls appear inside **SeedVR**, leaving the tiling checkbox off preserves ordinary SeedVR behavior, and checking it restores a still image through both normal generation and **Run SeedVR**.
 
 ## Connections and support
 

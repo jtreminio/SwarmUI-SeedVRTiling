@@ -20,24 +20,47 @@ internal static class TileWorkflow
     /// <summary>Pending state belongs to each generator without retaining abandoned requests.</summary>
     private static readonly ConditionalWeakTable<WorkflowGenerator, HashSet<string>> Pending = new();
 
+    /// <summary>Core classifies stills and creates the save node inside the shortcut. Rewire its upstream graph before execution.</summary>
+    internal static void RunShortcut(WorkflowGenerator generator, Action<WorkflowGenerator> shortcut)
+    {
+        if (!generator.UserInput.Get(ComfyUIBackendExtension.SeedVROnly, false) || !TilingEnabled(generator))
+        {
+            shortcut(generator);
+            return;
+        }
+        HashSet<string> existing = Snapshot(generator);
+        shortcut(generator);
+        if (generator.SkipFurtherSteps && IsStill(generator.CurrentMedia))
+        {
+            ApplyTiling(generator, existing);
+        }
+    }
+
+    private static bool TilingEnabled(WorkflowGenerator generator)
+        => !WorkflowGenerator.RestrictCustomNodes
+            && generator.UserInput.Get(SeedVRTilingExtension.Enabled, false)
+            && !generator.UserInput.Get(T2IParamTypes.JustLoadModel, false)
+            && generator.UserInput.Get(T2IParamTypes.BatchSize, 1) <= 1;
+
+    private static bool IsStill(WGNodeData media)
+        => media is not null && (media.DataType == WGNodeData.DT_IMAGE || media.DataType == WGNodeData.DT_LATENT_IMAGE)
+            && media.Frames is null or <= 1;
+
     internal static void BeforeSeedVR(WorkflowGenerator generator)
     {
         Pending.Remove(generator);
-        if (WorkflowGenerator.RestrictCustomNodes
-            || !generator.UserInput.TryGet(SeedVRTilingExtension.Enabled, out bool enabled)
-            || !enabled
-            || generator.UserInput.Get(T2IParamTypes.JustLoadModel, false)
-            || generator.UserInput.Get(T2IParamTypes.BatchSize, 1) > 1
-            || generator.CurrentMedia is not { } media
-            || (media.DataType != WGNodeData.DT_IMAGE && media.DataType != WGNodeData.DT_LATENT_IMAGE)
-            || media.Frames > 1)
+        if (TilingEnabled(generator) && IsStill(generator.CurrentMedia))
         {
-            return;
+            Pending.Add(generator, Snapshot(generator));
         }
+    }
+
+    private static HashSet<string> Snapshot(WorkflowGenerator generator)
+    {
         // Core SeedVR allocates sequential IDs. Other extensions can reserve higher IDs
         // without advancing LastID (for example, an audio save node).
         BridgeSync.SyncLastId(generator);
-        Pending.Add(generator, generator.Workflow.Properties().Select(property => property.Name).ToHashSet());
+        return generator.Workflow.Properties().Select(property => property.Name).ToHashSet();
     }
 
     internal static void AfterSeedVR(WorkflowGenerator generator)
@@ -47,6 +70,11 @@ internal static class TileWorkflow
             return;
         }
         Pending.Remove(generator);
+        ApplyTiling(generator, existing);
+    }
+
+    private static void ApplyTiling(WorkflowGenerator generator, HashSet<string> existing)
+    {
         using WorkflowBridge bridge = BridgeSync.For(generator);
         SeedVR2PreprocessNode pre = bridge.Graph.NodesOfType<SeedVR2PreprocessNode>()
             .SingleOrDefault(node => !existing.Contains(node.Id));
